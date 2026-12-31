@@ -31,8 +31,17 @@ jobs:
       - name: Validate shell scripts and timer installer
         run: |
           for script in scripts/*.sh test/*.sh; do bash -n "$script"; done
-          bash scripts/install-auto-update.sh --dry-run
-          sudo bash scripts/install-auto-update.sh --dry-run
+          for mode in user system; do
+            stage=$(mktemp -d)
+            if [[ "$mode" == user ]]; then
+              bash scripts/install-auto-update.sh --dry-run > "$stage/units.txt"
+            else
+              sudo bash scripts/install-auto-update.sh --dry-run > "$stage/units.txt"
+            fi
+            awk -v d="$stage" '/^\[Unit\]/{n++} n==1{print > (d "/taskflow-auto-update.service")} n==2{print > (d "/taskflow-auto-update.timer")}' "$stage/units.txt"
+            systemd-analyze verify "$stage/taskflow-auto-update.service" "$stage/taskflow-auto-update.timer"
+            rm -rf "$stage"
+          done
       - run: bash test/auto-update.test.sh
       - name: Smoke-test Docker image
         run: |

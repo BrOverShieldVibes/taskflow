@@ -29,7 +29,6 @@ UNIT
 
 [Service]
 Type=oneshot
-WorkingDirectory="$root"
 ExecStart=/bin/bash "$root/scripts/auto-update.sh"
 TimeoutStartSec=30min
 UNIT
@@ -62,9 +61,16 @@ if ! "${ctl[@]}" show-environment >/dev/null; then
  echo 'No accessible systemd manager. Use cron as documented in README.' >&2
  exit 1
 fi
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+service > "$stage/taskflow-auto-update.service"
+timer > "$stage/taskflow-auto-update.timer"
+if command -v systemd-analyze >/dev/null; then
+ systemd-analyze verify "$stage/taskflow-auto-update.service" "$stage/taskflow-auto-update.timer"
+fi
 mkdir -p -- "$dir"
-service > "$dir/taskflow-auto-update.service"
-timer > "$dir/taskflow-auto-update.timer"
+install -m 0644 "$stage/taskflow-auto-update.service" "$dir/taskflow-auto-update.service"
+install -m 0644 "$stage/taskflow-auto-update.timer" "$dir/taskflow-auto-update.timer"
 "${ctl[@]}" daemon-reload
 "${ctl[@]}" enable --now taskflow-auto-update.timer
 echo 'Automatic update timer enabled (daily at 3 AM with up to 15 minutes of jitter).'
