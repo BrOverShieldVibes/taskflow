@@ -165,7 +165,7 @@ The default data folder is `./data`; change it with the `DATA_DIR` environment v
 - Ready tasks shown by default, alongside Open, Blocked, Completed and All filters.
 - Adjustable priority, importance, duration and due-date weights; automatic task score and sorting.
 - Task prerequisites with circular dependency prevention.
-- Separate buckets, granular bucket permissions, member assignment and shared shopping access.
+- Separate buckets, granular bucket permissions, member assignment and shared shopping access. Workspace owners can create a new bucket directly from the task form; it is saved together with the task.
 - Local password accounts; owner-controlled invitation links.
 - Shopping list grouped by shop, optional product URL and past-purchase suggestions.
 - Bought only marks an item awaiting arrival. Arrived and Bought and Arrived remove it from the active list and unlock dependent tasks when all their other prerequisites are complete.

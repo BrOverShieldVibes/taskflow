@@ -74,7 +74,19 @@ export function postWorkspace(user:User|undefined,b:Record<string,any>){
  switch(b.action){
  case "saveTask":{
    const old=b.id?findTask(b.id):null;
-   const bucketId=clip(b.bucketId,100);
+   let bucketId=clip(b.bucketId,100);
+   // Create the bucket and its task in the same workspace revision. Validation
+   // failures roll back both, and new buckets are still owner-only by default.
+   if(b.newBucket!==undefined&&b.newBucket!==null){
+     requireOwner();
+     if(typeof b.newBucket!=="object"||Array.isArray(b.newBucket)||typeof b.newBucket.name!=="string")error("Enter a bucket name.");
+     const name=b.newBucket.name.trim();
+     if(!name||name.length>60)error("Enter a bucket name (up to 60 characters).");
+     if(data.buckets.some(x=>x.name.toLowerCase()===name.toLowerCase()))error("A bucket with that name already exists.");
+     const color=palette.includes(b.newBucket.color)?b.newBucket.color:palette[0];
+     bucketId=uid();
+     data.buckets.push({id:bucketId,name,color});
+   }
    if(!bucketExists(bucketId)||!allowed(bucketId))error("You cannot access that bucket.");
    const title=clip(b.title,200),notes=clip(b.notes,5000),assignee=email(b.assignee);
    const priority=val(b.priority,1,5),importance=val(b.importance,1,5),minutes=val(b.minutes,1,100800);
