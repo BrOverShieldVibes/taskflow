@@ -1,0 +1,112 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {mkdtemp,rm,readFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {once} from 'node:events';
+import {createServer} from 'node:net';
+
+test('first boot, local accounts, permissions, dependencies, shopping and persistence', async(t)=>{
+ const directory=await mkdtemp(join(tmpdir(),'taskflow-test-'));
+ const listener=createServer();listener.listen(0,'127.0.0.1');await once(listener,'listening');
+ const port=listener.address().port;await new Promise(r=>listener.close(r));
+ const base='http://127.0.0.1:'+port;
+ let child;
+ async function stop(){if(child?.exitCode===null){child.kill();await once(child,'exit')}}
+ t.after(async()=>{await stop();await rm(directory,{recursive:true,force:true})});
+ async function start(){
+  child=spawn(process.execPath,['dist/server.mjs'],{env:{...process.env,DATA_DIR:directory,PORT:String(port),COOKIE_SECURE:'false',PUBLIC_ORIGIN:'',TASKFLOW_SETUP_TOKEN:''},stdio:['ignore','pipe','pipe']});
+  let errors='';child.stderr.on('data',d=>errors+=d);
+  for(let i=0;i<100;i++){try{if((await fetch(base+'/health')).ok)return}catch{}await new Promise(r=>setTimeout(r,50));}
+  throw new Error('Server did not start: '+errors);
+ }
+ await start();
+ async function req(path,{body,cookie,origin=base,method}={}){
+  const res=await fetch(base+path,{method:method||(body===undefined?'GET':'POST'),headers:{...(body!==undefined?{'Content-Type':'application/json',Origin:origin}:{}),...(cookie?{Cookie:cookie}:{})},...(body!==undefined?{body:JSON.stringify(body)}:{})});
+  return {status:res.status,data:await res.json(),cookie:res.headers.get('set-cookie')?.split(';')[0]};
+ }
+ const action=(cookie,body)=>req('/api/workspace',{cookie,body});
+ const get=(cookie)=>req('/api/workspace',{cookie});
+ const status=await req('/api/auth/status');
+ assert.deepEqual(status.data,{initialized:false,signedIn:false});
+ assert.equal((await get()).status,401);
+ assert.equal((await fetch(base+'/')).status,200);
+ assert.equal((await fetch(base+'/app.js')).status,200);
+ const token=(await readFile(join(directory,'setup-token'),'utf8')).trim();
+ const ownerCredentials={email:'owner@example.test',name:'Owner',password:'owner-password-123'};
+ assert.equal((await req('/api/auth/setup',{body:{...ownerCredentials,token:'wrong'}})).status,401);
+ const configured=await req('/api/auth/setup',{body:{...ownerCredentials,token}});
+ assert.equal(configured.status,200);let owner=configured.cookie;
+ assert.ok(owner);
+ assert.equal((await req('/api/auth/setup',{body:{...ownerCredentials,token}})).status,401);
+ let state=(await get(owner)).data;
+ assert.equal(state.owner,true);
+ assert.equal(state.buckets[0].id,'inbox');
+ assert.equal((await req('/api/workspace',{cookie:owner,body:{action:'saveBucket'},origin:'https://malicious.example'})).status,403);
+ async function change(cookie,body,expected=200){
+  const current=await get(cookie);assert.equal(current.status,200);
+  const result=await action(cookie,{...body,revision:current.data.revision});
+  assert.equal(result.status,expected,JSON.stringify(result.data));return result.data;
+ }
+ await change(owner,{action:'saveBucket',name:'Private',color:'#3F8273'});
+ assert.equal((await action(owner,{action:'saveBucket',revision:0,name:'Stale'})).status,409);
+ state=(await get(owner)).data;
+ const privateId=state.buckets.find(b=>b.name==='Private').id;
+ await change(owner,{action:'savePerson',email:'member@example.test',name:'Member',bucketIds:['inbox'],shopAccess:false});
+ const invited=await action(owner,{action:'invite',email:'member@example.test'});
+ assert.equal(invited.status,200);
+ const invitedAgain=await action(owner,{action:'invite',email:'member@example.test'});
+ assert.equal((await req('/api/auth/accept',{body:{token:invited.data.token,password:'member-password-123'}})).status,401);
+ const accepted=await req('/api/auth/accept',{body:{token:invitedAgain.data.token,password:'member-password-123'}});
+ assert.equal(accepted.status,200);const member=accepted.cookie;
+ assert.equal((await req('/api/auth/accept',{body:{token:invitedAgain.data.token,password:'member-password-123'}})).status,401);
+ assert.deepEqual((await get(member)).data.buckets.map(b=>b.id),['inbox']);
+ assert.equal((await get(member)).data.shoplist,null);
+ assert.equal((await action(member,{action:'invite',email:'member@example.test'})).status,403);
+ const task=(title,bucketId='inbox',extra={})=>({action:'saveTask',title,bucketId,priority:4,importance:5,minutes:20,due:'',assignee:'',prerequisites:[],status:'todo',...extra});
+ await change(owner,task('Private prerequisite',privateId));
+ state=(await get(owner)).data;const hidden=state.tasks.find(x=>x.title==='Private prerequisite').id;
+ await change(member,task('Forbidden',privateId),400);
+ await change(member,{action:'saveBucket',name:'Forbidden'},400);
+ await change(owner,{action:'shopping',itemAction:{type:'shop',id:'hardware',name:'Hardware'}});
+ await change(owner,{action:'shopping',itemAction:{type:'add',id:'bad',name:'Bad',shop:'hardware',url:'javascript:alert(1)'}},400);
+ await change(owner,{action:'shopping',itemAction:{type:'add',id:'paint',name:'Paint',shop:'hardware',url:'https://example.test/paint'}});
+ await change(member,{action:'shopping',itemAction:{type:'buy',id:'paint'}},403);
+ await change(owner,task('Paint room','inbox',{assignee:'member@example.test',prerequisites:[hidden],shoppingPrerequisites:[{id:'paint'}]}));
+ state=(await get(owner)).data;const paint=state.tasks.find(x=>x.title==='Paint room').id;
+ let m=(await get(member)).data;
+ assert.equal(m.tasks.length,1);assert.equal(m.restricted[hidden],false);
+ assert.equal(m.shoppingStatus.paint,false);
+ assert.equal(m.shoplist,null);
+ assert.equal(m.tasks[0].assignee,'member@example.test');
+ await change(member,{action:'status',id:paint,status:'done'},400);
+ await change(owner,task('Private prerequisite',privateId,{id:hidden,prerequisites:[paint]}),400);
+ await change(owner,{action:'status',id:hidden,status:'done'});
+ await change(owner,{action:'shopping',itemAction:{type:'buy',id:'paint'}});
+ state=(await get(owner)).data;
+ assert.equal(state.shoplist.items[0].bought,true);assert.equal(state.shoppingStatus.paint,false);
+ await change(member,{action:'status',id:paint,status:'inprogress'},400);
+ await change(owner,{action:'shopping',itemAction:{type:'arrive',id:'paint'}});
+ m=(await get(member)).data;
+ assert.equal(m.shoppingStatus.paint,true);
+ await change(member,{action:'status',id:paint,status:'done'});
+ await change(owner,{action:'shopping',itemAction:{type:'restore',id:'paint'}},400);
+ await change(owner,{action:'shopping',itemAction:{type:'add',id:'screws',name:'Screws',shop:'hardware'}});
+ await change(owner,{action:'shopping',itemAction:{type:'buyAndArrive',id:'screws'}});
+ assert.equal((await get(owner)).data.shoplist.items.length,0);
+ await change(owner,{action:'shopping',itemAction:{type:'restore',id:'screws',name:'Forged',shop:'general'}});
+ assert.equal((await get(owner)).data.shoplist.items[0].name,'Screws');
+ await stop();await start();
+ state=(await get(owner)).data;
+ assert.equal(state.tasks.find(t=>t.id===paint).status,'done');
+ assert.equal(state.shoplist.items[0].id,'screws');
+ await change(owner,{action:'removePerson',email:'member@example.test'});
+ assert.equal((await get(member)).status,401);
+ assert.equal((await req('/api/auth/login',{body:{email:'member@example.test',password:'member-password-123'}})).status,401);
+ assert.equal((await req('/api/auth/logout',{cookie:owner,body:{}})).status,200);
+ assert.equal((await get(owner)).status,401);
+ const loggedIn=await req('/api/auth/login',{body:ownerCredentials});
+ assert.equal(loggedIn.status,200);owner=loggedIn.cookie;
+ assert.equal((await get(owner)).data.owner,true);
+});
