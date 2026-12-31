@@ -74,7 +74,18 @@ To disable automatic updates:
 systemctl --user disable --now taskflow-auto-update.timer
 ```
 
-For a server running Docker as root or lacking user systemd, use cron instead. Run the same updater manually first as the account that will run it, then use `crontab -e` (or `sudo crontab -e` if Docker requires root) and add the following line, substituting your absolute Taskflow path:
+If Docker requires sudo, install the system-level timer instead:
+
+```sh
+sudo bash scripts/install-auto-update.sh
+sudo systemctl start taskflow-auto-update.service
+sudo systemctl list-timers taskflow-auto-update.timer
+sudo journalctl -u taskflow-auto-update.service -n 50
+```
+
+The system timer runs without a logged-in user; no lingering is needed. To disable it, use `sudo systemctl disable --now taskflow-auto-update.timer`. Do not install both a system and user timer.
+
+For a server lacking systemd, use cron instead. Run the same updater manually first as the account that will run it, then use `crontab -e` (or `sudo crontab -e` if Docker requires root) and add the following line, substituting your absolute Taskflow path:
 
 ```cron
 0 3 * * * /bin/bash /absolute/path/to/taskflow/scripts/auto-update.sh >> /absolute/path/to/taskflow/.taskflow-updates/cron.log 2>&1

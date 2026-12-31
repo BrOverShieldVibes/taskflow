@@ -28,6 +28,11 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - name: Validate shell scripts and timer installer
+        run: |
+          for script in scripts/*.sh test/*.sh; do bash -n "$script"; done
+          bash scripts/install-auto-update.sh --dry-run
+          sudo bash scripts/install-auto-update.sh --dry-run
       - run: bash test/auto-update.test.sh
       - name: Smoke-test Docker image
         run: |
