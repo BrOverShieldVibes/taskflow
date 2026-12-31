@@ -21,15 +21,101 @@ To invite someone, go to **People & access → Invite person**, enter their emai
 
 Copy `.env.example` to `.env` and set `TASKFLOW_PORT=8090` (or another free port). Run `docker compose up -d` again and visit the corresponding port.
 
-### Updates
+### Updates (prebuilt images and automatic updates)
+
+GitHub Actions tests the application and updater, smoke-tests the Docker image, and publishes an AMD64/ARM64 image to **`ghcr.io/brovershieldvibes/taskflow:latest`** after successful pushes to `main`. Each build also gets a `sha-<commit>` tag; pushing a semantic-version Git tag such as `v0.2.0` publishes a corresponding image tag without changing `latest`. Do not enable unattended updates until the first image has been published successfully.
+
+Check the [Actions workflow](https://github.com/BrOverShieldVibes/taskflow/actions/workflows/docker.yml) and [Taskflow container package](https://github.com/BrOverShieldVibes/taskflow/pkgs/container/taskflow). GitHub initially makes a newly published GHCR package private, even when its repository is public. The package owner must make it public for unauthenticated downloads, or authenticate the server with a GitHub token limited to `read:packages` via `docker login ghcr.io`.
+
+#### Switch an existing running installation to prebuilt images
+
+Run these commands in the **same checkout directory and Docker context** where you originally ran Docker Compose. If you originally used a custom Compose project name, set `COMPOSE_PROJECT_NAME` to exactly that name in your existing `.env` first. Run Docker commands as the same account you used for installation (with `sudo` if necessary).
+
+```sh
+git pull --ff-only
+bash scripts/auto-update.sh
+```
+
+The updater discovers the running Taskflow container and existing named volume using the unchanged Compose project and service names. It pulls the prebuilt image before stopping anything, backs up the existing volume, and switches to the registry image. If Taskflow is stopped, start it using the original `docker compose up -d` before migrating. If your Docker commands require sudo, use `sudo bash scripts/auto-update.sh` instead.
+
+The original local-build `compose.yaml` is unchanged. From now on, use `compose.image.yaml` for manual operations, or simply use the updater script.
+
+#### Fresh installation using prebuilt images
+
+Once the registry image is available, download or clone this repository (the scripts and Compose file are needed). No local application build is necessary:
+
+```sh
+docker compose -f compose.image.yaml up -d --wait
+docker compose -f compose.image.yaml exec taskflow cat /data/setup-token
+```
+
+#### Enable daily automatic updates (Linux with systemd)
+
+For an account that can run Docker without sudo:
+
+```sh
+bash scripts/install-auto-update.sh
+sudo loginctl enable-linger "$(whoami)"
+```
+
+This installs a **user-level** timer, scheduled daily at 3 AM local time with up to 15 minutes of jitter. Linger allows the user timer to run even when logged out. Only enable the timer from a trusted checkout managed by the Docker operator. The Docker socket is not mounted into an updater container.
+
+Check or run the timer immediately:
+
+```sh
+systemctl --user list-timers taskflow-auto-update.timer
+systemctl --user start taskflow-auto-update.service
+journalctl --user -u taskflow-auto-update.service -n 50
+```
+
+To disable automatic updates:
+
+```sh
+systemctl --user disable --now taskflow-auto-update.timer
+```
+
+For a server running Docker as root or lacking user systemd, use cron instead. Run the same updater manually first as the account that will run it, then use `crontab -e` (or `sudo crontab -e` if Docker requires root) and add the following line, substituting your absolute Taskflow path:
+
+```cron
+0 3 * * * /bin/bash /absolute/path/to/taskflow/scripts/auto-update.sh >> /absolute/path/to/taskflow/.taskflow-updates/cron.log 2>&1
+```
+
+Keep only one schedule. The script uses a file lock to avoid concurrent scheduled updates, but do not run manual Compose operations while an update is in progress.
+
+#### What happens during an update?
+
+1. Check the registry and pull the new image while the existing container is still running.
+2. If the image has not changed, or Taskflow is deliberately stopped, do nothing.
+3. Tag the current image as a local rollback image, stop the running container, and make a consistent compressed backup of the persistent `/data` volume under `.taskflow-updates/backups/`.
+4. Recreate only the Taskflow container, preserving the existing named volume and Compose settings.
+5. Wait for the new container's health check. If the update or backup fails, attempt to restart the previous image, and skip retrying that failed image until a different image is published.
+
+The updater never deletes volumes or restores over current data automatically. A health check verifies server startup, not every feature. Backups include private workspace data and should be protected; they accumulate locally, so periodically archive them to another disk or remove backups you no longer need. Keep at least one tested, off-server copy. Future schema changes must support rollback or be documented separately; restoring data from backup is a manual recovery decision.
+
+To manually retry a failed image after resolving the issue:
+
+```sh
+rm -f .taskflow-updates/failed-image
+bash scripts/auto-update.sh
+```
+
+For manual rollback, first disable the timer, then use the existing local rollback tag. For a default Compose project named `taskflow`:
+
+```sh
+TASKFLOW_IMAGE=taskflow-local-rollback:taskflow docker compose -f compose.image.yaml up -d --no-build --pull never --wait
+```
+
+Use your actual Compose project name in the rollback tag if different. You can also pin a published `sha-<commit>` image using `TASKFLOW_IMAGE` in `.env`. Do not remove the local rollback image or prune stopped containers/images while an update is running.
+
+#### Continue building locally (optional)
 
 ```sh
 docker compose stop
-git pull
+git pull --ff-only
 docker compose up -d --build
 ```
 
-Back up your data before updating. The named volume keeps your database when the container is rebuilt. Do **not** run `docker compose down -v` unless you intend to erase the installation's data.
+Use either registry deployment or local-build deployment, not both at once. Back up your data before updating. The named volume keeps your database when the container is rebuilt. Do **not** run `docker compose down -v` unless you intend to erase the installation's data.
 
 ### Backups and restore
 
@@ -93,7 +179,7 @@ Passwords use salted scrypt hashes. Session tokens and invitation tokens are ran
 
 The original React dashboard and its CSS are retained. The build uses esbuild to make a browser bundle and a Node.js HTTP server; the runtime needs only Node.js and its built-in SQLite module, with no separate database container. The Docker image builds the assets and runs as a non-root user. A single application instance owns the SQLite database; do not mount it across multiple replicas or onto a network filesystem.
 
-Each installation is a fresh workspace. No hosted Taskflow or Shoplist records, user identities, private settings or service credentials are included. The existing hosted website is not modified. There is no automatic data migration, Google login, email delivery, password reset UI or published Docker image in this version. An owner can remove and re-invite a member who loses their password; owner password recovery requires an administrator-assisted database recovery, so safeguard the owner credentials and backup.
+Each installation is a fresh workspace. No hosted Taskflow or Shoplist records, user identities, private settings or service credentials are included. The existing hosted website is not modified. There is no automatic migration from the hosted website, Google login, email delivery or password reset UI. An owner can remove and re-invite a member who loses their password; owner password recovery requires an administrator-assisted database recovery, so safeguard the owner credentials and backup.
 
 ## Development
 
@@ -102,6 +188,6 @@ npm ci
 npm test
 ```
 
-The integration test launches a temporary instance, exercises initial setup, session login, invitation redemption, bucket access, revision conflicts, shopping arrival, task prerequisites and database persistence across restarts, then deletes the test data. The frontend build bundles the original dashboard with the new standalone login screen.
+The integration test launches a temporary instance, exercises initial setup, session login, invitation redemption, bucket access, revision conflicts, shopping arrival, task prerequisites and database persistence across restarts, then deletes the test data. The frontend build bundles the original dashboard with the standalone login screen. Run `bash test/auto-update.test.sh` to test the updater's control flow using a simulated Docker CLI. The publishing workflow additionally tests the real Docker image on GitHub Actions before publishing.
 
 Taskflow is licensed under the MIT License (see LICENSE). The repository owner controls its GitHub visibility.

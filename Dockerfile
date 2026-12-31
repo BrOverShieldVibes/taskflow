@@ -10,6 +10,7 @@ RUN npm run build
 
 FROM node:24-bookworm-slim
 WORKDIR /app
+LABEL org.opencontainers.image.source=https://github.com/BrOverShieldVibes/taskflow
 ENV NODE_ENV=production PORT=8080 DATA_DIR=/data
 RUN mkdir -p /data && chown node:node /data
 COPY --from=build --chown=node:node /app/dist ./dist

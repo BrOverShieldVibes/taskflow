@@ -4,3 +4,4 @@ data/
 .env
 *.sqlite*
 coverage/
+.taskflow-updates/
